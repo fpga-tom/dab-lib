@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "dab/core/audio_spectrum.h"
+#include "dab/hal/sdrplay_device.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -61,6 +62,7 @@ typedef struct {
     dab_gui_sdr_backend_t backend;
     int agc_enabled;
     int gain_db;
+    dab_sdrplay_antenna_t sdrplay_antenna;
 } dab_gui_sdr_settings_t;
 
 void dab_gui_sdr_default_settings(dab_gui_sdr_settings_t *settings);

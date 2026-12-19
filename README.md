@@ -87,6 +87,13 @@ To show the multiplex-provided ensemble time in the GUI header, launch it with:
 The installer includes the project license and notices for bundled third-party
 libraries.
 
+In WinUI, open **SDR settings**, choose **SDRplay**, and set **SDRplay antenna**.
+For the RSPduo, choose **Tuner 1 (SMA)** or **Tuner 2 (SMA)**; **Automatic**
+uses Tuner 1. The High-Z input is not a DAB input. RSP2 and RSPdx offer
+their full-band A/B inputs; models with a single input use Automatic.
+The saved choice applies to both the next scan and the next playback start.
+If no model is detected, the dialog uses generic A/B labels.
+
 ## License
 
 DAB SDR GUI and dab-lib are free software licensed under the GNU General Public

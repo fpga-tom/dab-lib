@@ -208,7 +208,7 @@ int dab_gui_scan_run(const char *output_path, dab_gui_scan_event_callback_t call
     sdrplay_config.gain_mode = settings.agc_enabled != 0 ?
         DAB_SDRPLAY_GAIN_MODE_AUTO : DAB_SDRPLAY_GAIN_MODE_MANUAL;
     sdrplay_config.if_mode = DAB_SDRPLAY_IF_MODE_ZERO_IF;
-    sdrplay_config.antenna = DAB_SDRPLAY_ANTENNA_A;
+    sdrplay_config.antenna = settings.sdrplay_antenna;
 
     dab_rtlsdr_default_config(&rtlsdr_config);
     rtlsdr_config.gain_mode = settings.agc_enabled != 0 ?

@@ -13,6 +13,14 @@ typedef struct dab_sdrplay_api_device {
     void *dev;
 } dab_sdrplay_api_device_t;
 
+enum {
+    DAB_SDRPLAY_HW_RSP2 = 2,
+    DAB_SDRPLAY_HW_RSPDUO = 3,
+    DAB_SDRPLAY_HW_RSPDX = 4,
+    DAB_SDRPLAY_HW_RSPDX_R2 = 7,
+    DAB_SDRPLAY_RSPDUO_AMPORT_50_OHM = 0
+};
+
 typedef enum {
     DAB_SDRPLAY_TUNER_NEITHER = 0,
     DAB_SDRPLAY_TUNER_A = 1,
