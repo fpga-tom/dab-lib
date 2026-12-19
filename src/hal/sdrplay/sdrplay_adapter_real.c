@@ -31,6 +31,16 @@ typedef struct {
 
 static dab_sdr_status_t dab_sdrplay_real_stop(dab_sdrplay_adapter_t *base);
 
+static dab_sdrplay_rx_channel_params_t *dab_sdrplay_active_channel(
+    const dab_sdrplay_real_adapter_t *adapter) {
+    if (adapter->device_params == 0) {
+        return 0;
+    }
+    return adapter->selected_device.hwVer == DAB_SDRPLAY_HW_RSPDUO &&
+        adapter->selected_device.tuner == DAB_SDRPLAY_TUNER_B ?
+        adapter->device_params->rxChannelB : adapter->device_params->rxChannelA;
+}
+
 static void dab_sdrplay_real_publish_gain(
     dab_sdrplay_real_adapter_t *adapter,
     uint64_t applied_sample_index,
@@ -39,15 +49,13 @@ static void dab_sdrplay_real_publish_gain(
     dab_sdrplay_gain_diagnostics_t previous;
     dab_sdrplay_rx_channel_params_t *rx;
 
-    if (adapter == 0 || adapter->device_params == 0 ||
-        adapter->device_params->rxChannelA == 0) {
+    if (adapter == 0 || (rx = dab_sdrplay_active_channel(adapter)) == 0) {
         return;
     }
 
     memset(&diagnostics, 0, sizeof(diagnostics));
     memset(&previous, 0, sizeof(previous));
     (void)dab_sdrplay_adapter_get_gain_diagnostics(&adapter->base, &previous);
-    rx = adapter->device_params->rxChannelA;
 
     diagnostics.valid = 1;
     diagnostics.applied = 1;
@@ -132,7 +140,7 @@ static dab_sdrplay_rsp2_antenna_select_t dab_sdrplay_map_rsp2_antenna(dab_sdrpla
 
 static void dab_sdrplay_apply_stream_params(dab_sdrplay_real_adapter_t *adapter) {
     dab_sdrplay_dev_params_t *dev_params = adapter->device_params->devParams;
-    dab_sdrplay_rx_channel_params_t *rx = adapter->device_params->rxChannelA;
+    dab_sdrplay_rx_channel_params_t *rx = dab_sdrplay_active_channel(adapter);
 
     dev_params->ppm = (double)adapter->base.device_config.ppm_correction;
     dev_params->fsFreq.fsHz = (double)adapter->base.config.sample_rate;
@@ -158,6 +166,10 @@ static void dab_sdrplay_apply_stream_params(dab_sdrplay_real_adapter_t *adapter)
 
     rx->rspDuoTunerParams.biasTEnable = (unsigned char)adapter->base.device_config.bias_tee_enabled;
     rx->rspDuoTunerParams.rfDabNotchEnable = 0u;
+    if (adapter->selected_device.hwVer == DAB_SDRPLAY_HW_RSPDUO &&
+        adapter->selected_device.tuner == DAB_SDRPLAY_TUNER_A) {
+        rx->rspDuoTunerParams.tuner1AmPortSel = DAB_SDRPLAY_RSPDUO_AMPORT_50_OHM;
+    }
 
     dev_params->rspDxParams.biasTEnable = (unsigned char)adapter->base.device_config.bias_tee_enabled;
     dev_params->rspDxParams.antennaSel = dab_sdrplay_map_rspdx_antenna(adapter->base.device_config.antenna);
@@ -186,7 +198,11 @@ static dab_sdr_status_t dab_sdrplay_apply_updates(dab_sdrplay_real_adapter_t *ad
         reason |= DAB_SDRPLAY_UPDATE_RSP1A_BIAS_T | DAB_SDRPLAY_UPDATE_RSP1A_RF_DAB_NOTCH;
     }
 
-    if (adapter->api.update(adapter->selected_device.dev, DAB_SDRPLAY_TUNER_A, reason, reason_ext1) != 0) {
+    if (adapter->api.update(adapter->selected_device.dev,
+                            adapter->selected_device.hwVer == DAB_SDRPLAY_HW_RSPDUO
+                                ? (dab_sdrplay_tuner_select_t)adapter->selected_device.tuner
+                                : DAB_SDRPLAY_TUNER_A,
+                            reason, reason_ext1) != 0) {
         return DAB_SDR_STATUS_ERROR;
     }
     return DAB_SDR_STATUS_OK;
@@ -197,7 +213,7 @@ static int dab_sdrplay_startup_update_enabled(void) {
     return value != 0 && value[0] == '1';
 }
 
-static void dab_sdrplay_real_stream_a_cb(short *xi,
+static void dab_sdrplay_real_stream_cb(short *xi,
                                          short *xq,
                                          dab_sdrplay_stream_cb_params_t *params,
                                          unsigned int num_samples,
@@ -269,6 +285,17 @@ static dab_sdr_status_t dab_sdrplay_real_open_and_select(dab_sdrplay_real_adapte
     dab_sdrplay_debug("GetDevices ok");
 
     adapter->selected_device = devices[0];
+    if (adapter->selected_device.hwVer == DAB_SDRPLAY_HW_RSPDUO) {
+        const uint32_t tuner = adapter->base.device_config.antenna == DAB_SDRPLAY_ANTENNA_B
+            ? DAB_SDRPLAY_TUNER_B : DAB_SDRPLAY_TUNER_A;
+        if ((adapter->selected_device.rspDuoMode & DAB_SDRPLAY_RSPDUO_MODE_SINGLE_TUNER) == 0u ||
+            (adapter->selected_device.tuner & tuner) == 0u) {
+            dab_sdrplay_debug("requested RSPduo tuner not available in single-tuner mode");
+            return DAB_SDR_STATUS_BUSY;
+        }
+        adapter->selected_device.rspDuoMode = DAB_SDRPLAY_RSPDUO_MODE_SINGLE_TUNER;
+        adapter->selected_device.tuner = tuner;
+    }
     dab_sdrplay_debug("SelectDevice");
     if (adapter->api.select_device(&adapter->selected_device) != 0) {
         return DAB_SDR_STATUS_BUSY;
@@ -283,7 +310,7 @@ static dab_sdr_status_t dab_sdrplay_real_init_stream(dab_sdrplay_real_adapter_t 
     if (adapter->api.get_device_params(adapter->selected_device.dev, &adapter->device_params) != 0 ||
         adapter->device_params == 0 ||
         adapter->device_params->devParams == 0 ||
-        adapter->device_params->rxChannelA == 0) {
+        dab_sdrplay_active_channel(adapter) == 0) {
         return DAB_SDR_STATUS_ERROR;
     }
     dab_sdrplay_debug("GetDeviceParams ok");
@@ -291,7 +318,12 @@ static dab_sdr_status_t dab_sdrplay_real_init_stream(dab_sdrplay_real_adapter_t 
     dab_sdrplay_apply_stream_params(adapter);
 
     memset(&adapter->callbacks, 0, sizeof(adapter->callbacks));
-    adapter->callbacks.stream_a_cb = dab_sdrplay_real_stream_a_cb;
+    adapter->callbacks.stream_a_cb = dab_sdrplay_real_stream_cb;
+    if (adapter->selected_device.hwVer == DAB_SDRPLAY_HW_RSPDUO &&
+        adapter->selected_device.tuner == DAB_SDRPLAY_TUNER_B) {
+        /* Single-tuner mode has one sample stream; accept it on either callback. */
+        adapter->callbacks.stream_b_cb = dab_sdrplay_real_stream_cb;
+    }
     adapter->callbacks.event_cb = dab_sdrplay_real_event_cb;
 
     dab_sdrplay_debug("Init");

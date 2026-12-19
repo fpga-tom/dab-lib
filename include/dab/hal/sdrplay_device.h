@@ -5,6 +5,10 @@
 
 #include "dab/hal/sdr_device.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum {
     DAB_SDRPLAY_GAIN_MODE_AUTO = 0,
     DAB_SDRPLAY_GAIN_MODE_MANUAL = 1
@@ -20,6 +24,16 @@ typedef enum {
     DAB_SDRPLAY_ANTENNA_A = 1,
     DAB_SDRPLAY_ANTENNA_B = 2
 } dab_sdrplay_antenna_t;
+
+typedef enum {
+    DAB_SDRPLAY_PORTS_UNKNOWN = 0,
+    DAB_SDRPLAY_PORTS_SINGLE,
+    DAB_SDRPLAY_PORTS_AB,
+    DAB_SDRPLAY_PORTS_DUO
+} dab_sdrplay_ports_t;
+
+/* Query the same first device used for streaming. Call only while SDRplay is idle. */
+dab_sdrplay_ports_t dab_sdrplay_probe_ports(void);
 
 typedef struct {
     dab_sdrplay_gain_mode_t gain_mode;
@@ -54,5 +68,9 @@ uint32_t dab_sdrplay_stream_dropped_blocks(const dab_sdr_stream_t *stream);
 dab_sdr_status_t dab_sdrplay_stream_get_gain_diagnostics(
     dab_sdr_stream_t *stream,
     dab_sdrplay_gain_diagnostics_t *diagnostics);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

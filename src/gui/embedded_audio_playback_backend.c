@@ -1087,7 +1087,7 @@ static int dab_gui_playback_thread_main(void *arg) {
 #if defined(DAB_HAVE_AUDIO_PLAYBACK)
     dab_audio_playback_set_spectrum_callback(&dab_gui_embedded_audio_spectrum_callback, 0);
 #endif
-    (void)dab_receiver_session_run(9, argv);
+    (void)dab_receiver_session_run_embedded(9, argv, settings.sdrplay_antenna);
 #if defined(DAB_HAVE_AUDIO_PLAYBACK)
     dab_audio_playback_set_spectrum_callback(0, 0);
 #endif

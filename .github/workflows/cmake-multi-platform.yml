@@ -2,51 +2,137 @@ name: Windows CMake build
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
   pull_request:
-    branches: [ "main" ]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      # Set fail-fast to false to ensure that feedback is delivered for all matrix combinations. Consider changing this to true when your workflow is stable.
-      fail-fast: false
-
-      # To add more build types (Release, Debug, RelWithDebInfo, etc.) customize the build_type list.
-      matrix:
-        os: [windows-latest]
-        build_type: [Release]
-        c_compiler: [cl]
-        cpp_compiler: [cl]
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
 
     steps:
-    - uses: actions/checkout@v4
+      - name: Check out the exact CI commit without submodules
+        run: |
+          # The public repo has a legacy libusb gitlink without .gitmodules.
+          # The CMake build does not use it; do not invoke submodule tooling.
+          git init .
+          if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
+          git -c protocol.version=2 fetch --depth=1 --no-tags --no-recurse-submodules "https://github.com/$env:GITHUB_REPOSITORY.git" "$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { throw 'Fetching the CI commit failed' }
+          git -c submodule.recurse=false checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Checking out the CI commit failed' }
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:GITHUB_SHA) { throw 'CI commit SHA mismatch' }
 
-    - name: Set reusable strings
-      # Turn repeated input strings (such as the build output directory) into step outputs. These step outputs can be used throughout the workflow file.
-      id: strings
-      shell: bash
-      run: |
-        echo "build-output-dir=${{ github.workspace }}/build" >> "$GITHUB_OUTPUT"
+      - name: Install audio dependencies
+        run: |
+          $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
+          & $vcpkg install faad2:x64-windows portaudio:x64-windows pkgconf:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg install failed' }
 
-    - name: Configure CMake
-      # Configure CMake in a 'build' subdirectory. `CMAKE_BUILD_TYPE` is only required if you are using a single-configuration generator such as make.
-      # See https://cmake.org/cmake/help/latest/variable/CMAKE_BUILD_TYPE.html?highlight=cmake_build_type
-      run: >
-        cmake -B ${{ steps.strings.outputs.build-output-dir }}
-        -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }}
-        -DCMAKE_C_COMPILER=${{ matrix.c_compiler }}
-        -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-        -S ${{ github.workspace }}
+      - name: Configure CMake against x64 Release audio libraries
+        run: |
+          $prefix = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed\x64-windows'
+          $pkgconf = Join-Path $prefix 'tools\pkgconf\pkgconf.exe'
+          Remove-Item Env:PKG_CONFIG_PATH -ErrorAction SilentlyContinue
+          $env:PKG_CONFIG_LIBDIR = "$prefix\lib\pkgconfig;$prefix\share\pkgconfig"
+          foreach ($package in 'faad2', 'portaudio-2.0') {
+            $libdir = & $pkgconf --variable=libdir $package
+            if ($LASTEXITCODE -ne 0 -or -not $libdir) { throw "Missing $package pkg-config metadata" }
+            $actual = [IO.Path]::GetFullPath([string]$libdir).TrimEnd('\', '/')
+            if ($actual -ne (Join-Path $prefix 'lib')) {
+              throw "$package resolved to '$actual' instead of the x64 Release library directory"
+            }
+            Write-Host "$package uses $actual"
+          }
+          cmake -S . -B build -G 'Visual Studio 17 2022' -A x64 -T v143 -DDAB_BUILD_GUI=ON -DDAB_USE_BUNDLED_WINDOWS_DEPS=OFF -DPKG_CONFIG_USE_CMAKE_PREFIX_PATH=OFF "-DPKG_CONFIG_EXECUTABLE=$pkgconf"
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
 
-    - name: Build
-      # Build your program with the given configuration. Note that --config is needed because the default Windows generator is a multi-config generator (Visual Studio generator).
-      run: cmake --build ${{ steps.strings.outputs.build-output-dir }} --config ${{ matrix.build_type }}
+          $runtimeList = Get-Content build\dab_gui-Release-runtime-dlls.cmake -Raw
+          if ($runtimeList -match '(?i)[/\\]debug[/\\]') { throw 'Debug DLL path selected for Release' }
+          if ($runtimeList -notmatch '(?i)faad[^"\\/]*\.dll' -or
+              $runtimeList -notmatch '(?i)portaudio[^"\\/]*\.dll') {
+            throw 'The Release GUI did not select both FAAD2 and PortAudio runtime DLLs'
+          }
 
-    - name: Test
-      working-directory: ${{ steps.strings.outputs.build-output-dir }}
-      # Execute tests defined by the CMake configuration. Note that --build-config is needed because the default Windows generator is a multi-config generator (Visual Studio generator).
-      # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
-      run: ctest --build-config ${{ matrix.build_type }}
+      - name: Build and test Release
+        run: |
+          cmake --build build --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) { throw 'CTest failed' }
+
+      - name: Stage and audit Windows installer payload
+        run: |
+          $stage = Join-Path $PWD 'dist\ci-stage'
+          cmake --install build --config Release --component gui --prefix "$stage"
+          if ($LASTEXITCODE -ne 0) { throw 'GUI staging failed' }
+          if (-not (Test-Path -LiteralPath (Join-Path $stage 'dab_gui.exe') -PathType Leaf)) {
+            throw 'dab_gui.exe is missing from the installer payload'
+          }
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin -or -not (Test-Path -LiteralPath $dumpbin -PathType Leaf)) { throw 'dumpbin.exe not found' }
+
+          $debugCrt = '(?im)^\s*((?:vcruntime|msvcp|msvcr|vcomp|concrt)\d+(?:_[a-z0-9]+)*d|ucrtbased|msvcp_wind)\.dll\s*$'
+          $binaries = @(Get-ChildItem -LiteralPath $stage -Recurse -File |
+            Where-Object { $_.Extension -in '.exe', '.dll' })
+          $bad = @()
+          foreach ($binary in $binaries) {
+            $deps = & $dumpbin /nologo /dependents $binary.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Cannot inspect $($binary.FullName) (dumpbin exit $LASTEXITCODE)" }
+            foreach ($match in [regex]::Matches(($deps -join "`n"), $debugCrt)) {
+              $bad += "$($binary.Name) imports $($match.Value.Trim())"
+            }
+            if ($binary.Name -match $debugCrt) { $bad += "Bundled Debug runtime: $($binary.Name)" }
+
+            if ($binary.FullName -eq (Join-Path $stage 'dab_gui.exe')) {
+              $imports = $deps -join "`n"
+              foreach ($pattern in '(?im)^\s*(faad[^\\/\s]*|libfaad[^\\/\s]*)\.dll\s*$', '(?im)^\s*portaudio[^\\/\s]*\.dll\s*$') {
+                $dll = [regex]::Match($imports, $pattern).Value.Trim()
+                if (-not $dll -or -not (Test-Path -LiteralPath (Join-Path $stage $dll) -PathType Leaf)) {
+                  throw 'The staged GUI must import and ship both audio DLLs'
+                }
+              }
+            }
+          }
+          if ($bad.Count -gt 0) { throw ("Debug C/C++ runtime found in installer payload:" + "`n" + ($bad -join "`n")) }
+          Write-Host "Checked $($binaries.Count) staged DLLs and executables."
+
+      - name: Package the audited payload and record SHA-256
+        run: |
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'Inno Setup compiler not found' }
+
+          $cmakeText = Get-Content CMakeLists.txt -Raw
+          $version = [regex]::Match($cmakeText, '(?m)^set\(DAB_APP_VERSION\s+"(\d+\.\d+\.\d+)"\)').Groups[1].Value
+          if (-not $version) { throw 'Cannot read DAB_APP_VERSION from CMakeLists.txt' }
+          $stage = Join-Path $PWD 'dist\ci-stage'
+          $out = Join-Path $PWD 'dist\ci-installer'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$stage" "/DOutputDir=$out" 'installer\dab_gui.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup packaging failed' }
+
+          $file = "dab-sdr-gui-setup-$version.exe"
+          $hash = (Get-FileHash -LiteralPath (Join-Path $out $file) -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $file" | Set-Content -LiteralPath (Join-Path $out 'SHA256SUMS.txt') -Encoding ascii
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dab-sdr-gui-windows-x64
+          path: |
+            dist/ci-installer/dab-sdr-gui-setup-*.exe
+            dist/ci-installer/SHA256SUMS.txt
+          if-no-files-found: error
