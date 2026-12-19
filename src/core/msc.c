@@ -640,7 +640,7 @@ static void dab_msc_dabplus_append_history(dab_msc_dabplus_stream_runtime_t *run
 }
 
 static int dab_msc_dabplus_decode_superframe(dab_msc_dabplus_stream_runtime_t *runtime) {
-    uint8_t *header;
+    uint8_t header[11];
     uint8_t *raw_superframe;
     uint8_t row[120];
     uint32_t row_index;
@@ -665,20 +665,12 @@ static int dab_msc_dabplus_decode_superframe(dab_msc_dabplus_stream_runtime_t *r
         return -1;
     }
 
-    header = (uint8_t *)malloc((size_t)runtime->row_count * 2u);
-    if (header == 0) {
-        return -1;
-    }
-    raw_superframe = (uint8_t *)malloc((size_t)runtime->row_count * DAB_MSC_DABPLUS_COLUMNS_PER_RS_PAYLOAD);
-    if (raw_superframe == 0) {
-        free(header);
-        return -1;
-    }
-    for (uint32_t col = 0u; col < 2u; ++col) {
-        for (row_index = 0u; row_index < runtime->row_count; ++row_index) {
-            header[(col * runtime->row_count) + row_index] =
-                runtime->columns[(row_index * DAB_MSC_DABPLUS_COLUMNS_PER_SUPERFRAME) + col];
-        }
+    /* The firecode covers bytes 2..10. At low bitrates the eleven
+       header bytes span more than two Reed-Solomon columns. */
+    for (uint32_t i = 0u; i < sizeof(header); ++i) {
+        const uint32_t row_idx = i % runtime->row_count;
+        const uint32_t col_idx = i / runtime->row_count;
+        header[i] = runtime->columns[row_idx * DAB_MSC_DABPLUS_COLUMNS_PER_SUPERFRAME + col_idx];
     }
 
     firecode_expected = (uint16_t)(((uint16_t)header[0] << 8u) | (uint16_t)header[1]);
@@ -705,8 +697,6 @@ static int dab_msc_dabplus_decode_superframe(dab_msc_dabplus_stream_runtime_t *r
                     header[10]);
             dab_msc_dabplus_debug_reject_logs++;
         }
-        free(header);
-        free(raw_superframe);
         runtime->synchronized = 0u;
         runtime->superframe_valid = 0u;
         runtime->firecode_errors_total++;
@@ -718,6 +708,10 @@ static int dab_msc_dabplus_decode_superframe(dab_msc_dabplus_stream_runtime_t *r
     }
 
     runtime->superframe_bytes = (uint32_t)runtime->row_count * DAB_MSC_DABPLUS_COLUMNS_PER_RS_PAYLOAD;
+    raw_superframe = (uint8_t *)malloc(runtime->superframe_bytes);
+    if (raw_superframe == 0) {
+        return -1;
+    }
     for (uint32_t col = 0u; col < DAB_MSC_DABPLUS_COLUMNS_PER_RS_PAYLOAD; ++col) {
         for (row_index = 0u; row_index < runtime->row_count; ++row_index) {
             raw_superframe[(col * runtime->row_count) + row_index] =
@@ -793,7 +787,6 @@ static int dab_msc_dabplus_decode_superframe(dab_msc_dabplus_stream_runtime_t *r
         runtime->generation++;
     }
     dab_msc_dabplus_append_history(runtime, 1u, rs_uncorrectable_rows);
-    free(header);
     free(raw_superframe);
     return runtime->superframe_valid != 0u ? 0 : -1;
 }

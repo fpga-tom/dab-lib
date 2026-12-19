@@ -51,6 +51,7 @@ void test_msc_process_frame_with_fic_tracks_decoded_component_bindings(void);
 void test_msc_component_kind_classifies_transport_mode(void);
 void test_msc_find_primary_component_payload_exposes_decoded_cifs(void);
 void test_msc_ingest_component_payload_builds_dabplus_superframe(void);
+void test_msc_low_bitrate_dabplus_firecode_spans_three_columns(void);
 void test_msc_build_layout_and_payload_preserve_packet_metadata(void);
 void test_measurement_alarm_requires_duration_and_recovery_hysteresis(void);
 void test_measurement_alarm_short_violation_does_not_accumulate(void);
@@ -153,6 +154,7 @@ int main(void) {
     test_msc_component_kind_classifies_transport_mode();
     test_msc_find_primary_component_payload_exposes_decoded_cifs();
     test_msc_ingest_component_payload_builds_dabplus_superframe();
+    test_msc_low_bitrate_dabplus_firecode_spans_three_columns();
     test_msc_build_layout_and_payload_preserve_packet_metadata();
     test_measurement_alarm_requires_duration_and_recovery_hysteresis();
     test_measurement_alarm_short_violation_does_not_accumulate();
