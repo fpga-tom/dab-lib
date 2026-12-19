@@ -122,12 +122,33 @@ jobs:
           $stage = Join-Path $PWD 'dist\ci-stage'
           $out = Join-Path $PWD 'dist\ci-installer'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          & $iscc "/DAppVersion=$version" "/DSourceDir=$stage" "/DOutputDir=$out" 'installer\dab_gui.iss'
+          $redist = & .\installer\get_vcredist.ps1 -DestinationDir (Join-Path $PWD 'dist\ci-prerequisites')
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$stage" "/DOutputDir=$out" "/DVCRedistPath=$redist" 'installer\dab_gui.iss'
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup packaging failed' }
 
           $file = "dab-sdr-gui-setup-$version.exe"
           $hash = (Get-FileHash -LiteralPath (Join-Path $out $file) -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $file" | Set-Content -LiteralPath (Join-Path $out 'SHA256SUMS.txt') -Encoding ascii
+
+      - name: Smoke-test the packaged installer
+        run: |
+          $out = Join-Path $PWD 'dist\ci-installer'
+          $setup = @(Get-ChildItem -LiteralPath $out -Filter 'dab-sdr-gui-setup-*.exe')
+          if ($setup.Count -ne 1) { throw 'Expected exactly one packaged installer' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'DAB SDR GUI smoke test'
+          $log = Join-Path $env:RUNNER_TEMP 'dab-installer-smoke.log'
+          $setupArgs = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /DIR="{0}" /LOG="{1}"' -f $installDir, $log
+          $process = Start-Process -FilePath $setup[0].FullName -ArgumentList $setupArgs -Wait -PassThru
+          $runtimeLog = $null
+          if (Test-Path -LiteralPath $log) {
+            $runtimeLog = Select-String -LiteralPath $log -Pattern 'Visual C\+\+ x64 runtime:'
+            $runtimeLog | Write-Host
+          }
+          if ($process.ExitCode -notin 0, 3010 -or -not $runtimeLog -or
+              -not (Test-Path -LiteralPath (Join-Path $installDir 'dab_gui.exe') -PathType Leaf)) {
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 80 }
+            throw "Installer smoke test failed (exit $($process.ExitCode))"
+          }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

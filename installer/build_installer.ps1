@@ -3,7 +3,8 @@ param(
     [string]$Config = "Release",
     [string]$StageDir = "",
     [string]$OutputDir = "",
-    [string]$AppVersion = "0.1.5"
+    [string]$AppVersion = "0.1.5",
+    [string]$VcRedistPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,7 +37,8 @@ if ($null -eq $cmake) {
         throw "cmake was not found. Add it to PATH or install the Visual Studio CMake tools."
     }
 }
-& $cmake.Source --install $buildDirPath --config $Config --prefix $StageDir
+& $cmake.Source --install $buildDirPath --config $Config --component gui --prefix $StageDir
+if ($LASTEXITCODE -ne 0) { throw "CMake staging failed (exit $LASTEXITCODE)." }
 
 $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
 if ($null -eq $iscc) {
@@ -48,8 +50,13 @@ if ($null -eq $iscc) {
     }
 }
 
+$redist = & (Join-Path $PSScriptRoot 'get_vcredist.ps1') `
+    -DestinationDir (Join-Path $OutputDir 'prerequisites') -LocalPath $VcRedistPath
+
 & $iscc.Source `
     "/DAppVersion=$AppVersion" `
     "/DSourceDir=$StageDir" `
     "/DOutputDir=$OutputDir" `
+    "/DVCRedistPath=$redist" `
     $scriptPath
+if ($LASTEXITCODE -ne 0) { throw "Inno Setup packaging failed (exit $LASTEXITCODE)." }
