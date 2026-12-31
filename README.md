@@ -34,14 +34,20 @@ To stage the GUI application and build an installer:
 
 ```powershell
 cmake --build build-win --config Release --target dab_gui
-cmake --install build-win --config Release --prefix dist/install/Release
 powershell -ExecutionPolicy Bypass -File .\installer\build_installer.ps1 -Config Release
 ```
 
 This packages:
 - `dab_gui.exe`
 - the required PortAudio and AAC decoder runtime DLLs
+- the official Microsoft Visual C++ x64 Redistributable, installed offline if needed
 - `INSTALL.md`
+
+Packaging checks Microsoft's signature on the runtime. To use an already
+downloaded, compatible official package instead, pass
+`-VcRedistPath C:\path\to\vc_redist.x64.exe` to `build_installer.ps1`.
+The Inno installer leaves the shared runtime installed when the app is removed.
+This prerequisite is bundled only in the Inno Setup EXE, not the MSI or MSIX.
 
 The Inno Setup script is:
 - `installer/dab_gui.iss`
