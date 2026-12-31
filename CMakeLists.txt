@@ -681,4 +681,9 @@ if(DAB_BUILD_TESTS)
     )
 
     add_test(NAME dab_tests COMMAND dab_tests)
+
+    add_executable(dab_scan_tests tests/test_scan.c)
+    target_link_libraries(dab_scan_tests PRIVATE dab)
+    dab_set_windows_stack_size(dab_scan_tests 8388608)
+    add_test(NAME dab_scan_tests COMMAND dab_scan_tests)
 endif()

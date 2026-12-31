@@ -28,6 +28,7 @@
 #include "dab/hal/sdr_device.h"
 #include "dab/hal/rtlsdr_device.h"
 #include "dab/hal/sdrplay_device.h"
+#include "dab/os/os_time.h"
 #include "dab/scan.h"
 
 #ifndef DAB_SCAN_CANCEL_REQUESTED
@@ -678,19 +679,22 @@ static int history_contains_sample_range(const history_buffer_t *history,
     return dab_sample_history_contains_range(history, start_sample, end_sample);
 }
 
-static void scan_runtime_reset(scan_runtime_t *runtime) {
-    if (runtime == 0) {
-        return;
-    }
-
+static void scan_reset_tracking(scan_runtime_t *runtime) {
     dab_null_detect_reset(&runtime->detector);
     dab_ofdm_reset(&runtime->ofdm);
     dab_sync_reset(&runtime->sync);
     dab_tframe_reset(&runtime->tframe);
-    dab_fic_reset(&runtime->fic);
     history_reset(&runtime->history);
     runtime->pending = (pending_candidate_t){0};
     runtime->last_predicted_fft_start = 0u;
+}
+
+static void scan_runtime_reset(scan_runtime_t *runtime) {
+    if (runtime == 0) {
+        return;
+    }
+    scan_reset_tracking(runtime);
+    dab_fic_reset(&runtime->fic);
 }
 
 static int scan_runtime_init(scan_runtime_t *runtime, uint32_t sample_rate) {
@@ -852,7 +856,8 @@ static int process_locked_frame(scan_runtime_t *runtime,
                                   &ofdm_buffers,
                                   &ofdm_result);
 
-    for (symbol_idx = 0u; symbol_idx < DAB_TFRAME_TOTAL_SYMBOLS; ++symbol_idx) {
+    /* A scan needs only the three FIC symbols immediately following the PRS. */
+    for (symbol_idx = 0u; symbol_idx < DAB_TFRAME_FIC_SYMBOLS; ++symbol_idx) {
         const uint64_t data_fft_start =
             prs_fft_start_sample + ((uint64_t)(symbol_idx + 1u) * runtime->symbol_samples);
         dab_tframe_result_t tframe_result;
@@ -895,7 +900,7 @@ static int process_locked_frame(scan_runtime_t *runtime,
                                    &tframe_result) != 0) {
             continue;
         }
-        if (tframe_result.frame_complete &&
+        if (tframe_result.symbol_index + 1u == DAB_TFRAME_FIC_SYMBOLS &&
             dab_fic_process_frame(&runtime->fic,
                                   tframe_result.frame_start_sample,
                                   runtime->fic_softbits,
@@ -922,16 +927,11 @@ static int scan_frequency(scan_runtime_t *runtime,
     dab_stream_config_t stream_config;
     dab_sdr_stream_t *stream = 0;
     dab_sdr_block_view_t src_block;
-    uint32_t block_index;
-    uint32_t block_limit;
-    uint64_t scan_sample_limit;
-    uint64_t label_wait_sample_limit;
-    uint64_t scan_deadline_sample = 0u;
-    uint64_t current_sample_end = 0u;
-    uint64_t metadata_updated_sample = 0u;
-    uint32_t best_service_count = 0u;
-    uint32_t best_label_count = 0u;
-    int have_scan_start = 0;
+    const uint64_t label_seconds = 10u;
+    uint64_t started_ns;
+    uint64_t time_limit_ns = (uint64_t)per_frequency_seconds * 1000000000ull;
+    uint64_t sample_limit;
+    uint64_t samples_read = 0u;
     int have_services = 0;
     int rc = -1;
 
@@ -948,12 +948,7 @@ static int scan_frequency(scan_runtime_t *runtime,
     stream_config.center_freq_hz = channel->frequency_hz;
     stream_config.bandwidth_hz = 1536000u;
     stream_config.gain_db = gain_db;
-    scan_sample_limit = (uint64_t)per_frequency_seconds * (uint64_t)stream_config.sample_rate;
-    label_wait_sample_limit = 10ull * (uint64_t)stream_config.sample_rate;
-    block_limit = (uint32_t)(scan_sample_limit / 256u) + 1024u;
-    if (block_limit < 120u) {
-        block_limit = 120u;
-    }
+    sample_limit = (uint64_t)per_frequency_seconds * stream_config.sample_rate;
 
     {
         dab_scan_event_t event = {0};
@@ -992,6 +987,12 @@ static int scan_frequency(scan_runtime_t *runtime,
         (void)scan_emit_channel_error(scan_context, channel, "open stream failed");
         return -1;
     }
+    /* The generic read helper falls back to an unbounded read otherwise. */
+    if (stream->vtbl->read_timeout == 0) {
+        (void)scan_emit_channel_error(scan_context, channel, "scan requires timed sample reads");
+        dab_sdr_stream_close(stream);
+        return -1;
+    }
     if (stream->vtbl->start(stream) != DAB_SDR_STATUS_OK) {
         fprintf(stderr, "start stream failed for %s\n", channel->channel);
         (void)scan_emit_channel_error(scan_context, channel, "start stream failed");
@@ -999,29 +1000,45 @@ static int scan_frequency(scan_runtime_t *runtime,
         return -1;
     }
 
-    for (block_index = 0u; block_index < block_limit; ++block_index) {
+    /* Count delivered IQ independently of the hardware counter. Gaps and
+       resets invalidate timing, but must never restart the channel budget. */
+    started_ns = dab_time_monotonic_ns();
+    for (;;) {
         dab_sdr_block_view_t hist_view;
         dab_null_event_t event = {0};
+        dab_sdr_status_t status;
+        uint64_t elapsed_ns;
+        uint64_t remaining_ms;
 
         if (scan_cancel_requested(scan_context)) {
             rc = -2;
             goto cleanup;
         }
-        if (stream->vtbl->read(stream, &src_block) != DAB_SDR_STATUS_OK) {
-            fprintf(stderr, "read failed for %s at block %u\n", channel->channel, block_index);
-            (void)scan_emit_channel_error(scan_context, channel, "sample read failed");
-            goto cleanup;
+        /* Every DSP retry, including pending PRS and failed FIC, comes here. */
+        elapsed_ns = dab_time_monotonic_ns() - started_ns;
+        if (samples_read >= sample_limit || elapsed_ns >= time_limit_ns) {
+            break;
         }
+        remaining_ms = (time_limit_ns - elapsed_ns + 999999ull) / 1000000ull;
+        status = dab_sdr_stream_read_timeout(stream, &src_block,
+                                             remaining_ms > 250u ? 250u : (uint32_t)remaining_ms);
         if (scan_cancel_requested(scan_context)) {
             rc = -2;
             goto cleanup;
         }
-        if (!have_scan_start) {
-            scan_deadline_sample = src_block.sample_index + scan_sample_limit;
-            metadata_updated_sample = src_block.sample_index;
-            have_scan_start = 1;
+        if (status == DAB_SDR_STATUS_TIMEOUT) {
+            continue;
         }
-        current_sample_end = src_block.sample_index + src_block.sample_count;
+        if (status != DAB_SDR_STATUS_OK) {
+            fprintf(stderr, "read failed for %s\n", channel->channel);
+            (void)scan_emit_channel_error(scan_context, channel, "sample read failed");
+            goto cleanup;
+        }
+        if (runtime->history.sample_count != 0u &&
+            runtime->history.start_sample_index + runtime->history.sample_count != src_block.sample_index) {
+            scan_reset_tracking(runtime);
+        }
+        samples_read += src_block.sample_count;
 
         history_append(&runtime->history, &src_block);
         if (dab_null_detect_process_i16(&runtime->detector, &src_block, &event) < 0) {
@@ -1030,6 +1047,13 @@ static int scan_frequency(scan_runtime_t *runtime,
             goto cleanup;
         }
 
+        /* A rejected prediction can leave sync locked at the previous frame.
+           Reacquire instead of suppressing that same prediction forever. */
+        if (!runtime->pending.pending && runtime->sync.state.locked &&
+            dab_sync_predict_next_frame_start(&runtime->sync) == runtime->last_predicted_fft_start) {
+            dab_sync_reset(&runtime->sync);
+            runtime->last_predicted_fft_start = 0u;
+        }
         if (event.length != 0u && !runtime->sync.state.locked) {
             if (dab_prs_candidate_from_null(&runtime->acquire, &event, &runtime->pending.candidate) == 0) {
                 runtime->pending.pending = 1;
@@ -1042,34 +1066,28 @@ static int scan_frequency(scan_runtime_t *runtime,
             dab_prs_candidate_t predicted_candidate = {0};
 
             init_predicted_candidate(&runtime->acquire, &runtime->sync, &predicted_candidate);
-            if (predicted_candidate.prs_fft_start_sample != runtime->last_predicted_fft_start) {
-                runtime->pending.pending = 1;
-                runtime->pending.predicted = 1;
-                runtime->pending.candidate = predicted_candidate;
-                runtime->pending.event = (dab_null_event_t){0};
-                runtime->last_predicted_fft_start = predicted_candidate.prs_fft_start_sample;
-            }
+            runtime->pending.pending = 1;
+            runtime->pending.predicted = 1;
+            runtime->pending.candidate = predicted_candidate;
+            runtime->pending.event = (dab_null_event_t){0};
+            runtime->last_predicted_fft_start = predicted_candidate.prs_fft_start_sample;
         }
 
         if (!runtime->pending.pending) {
-            if (have_services && current_sample_end >= metadata_updated_sample + label_wait_sample_limit) {
-                break;
-            }
-            if (!have_services && current_sample_end >= scan_deadline_sample) {
-                break;
-            }
             continue;
         }
 
         {
-            uint64_t required_end =
-                dab_prs_candidate_search_end_sample(&runtime->pending.candidate) + runtime->fft_samples;
-            if (runtime->sync.state.locked) {
-                required_end += ((uint64_t)DAB_TFRAME_TOTAL_SYMBOLS * runtime->symbol_samples);
+            const uint64_t start = dab_prs_candidate_search_start_sample(&runtime->pending.candidate);
+            const uint64_t required_end = dab_prs_candidate_search_end_sample(&runtime->pending.candidate) +
+                runtime->fft_samples + (uint64_t)runtime->prs_fine_timing_limit +
+                (uint64_t)DAB_TFRAME_FIC_SYMBOLS * runtime->symbol_samples;
+            if (start < runtime->history.start_sample_index) {
+                /* Waiting for more IQ cannot restore an evicted search window. */
+                scan_reset_tracking(runtime);
+                continue;
             }
-            if (!history_contains_sample_range(&runtime->history,
-                                               dab_prs_candidate_search_start_sample(&runtime->pending.candidate),
-                                               required_end)) {
+            if (!history_contains_sample_range(&runtime->history, start, required_end)) {
                 continue;
             }
         }
@@ -1173,14 +1191,14 @@ static int scan_frequency(scan_runtime_t *runtime,
                     const uint32_t label_count = fic_repo_service_label_count(&runtime->fic.repo.current);
                     const uint32_t service_count = runtime->fic.repo.current.service_count;
 
-                    if (service_count > best_service_count || label_count > best_label_count) {
-                        metadata_updated_sample = current_sample_end;
-                        if (service_count > best_service_count) {
-                            best_service_count = service_count;
-                        }
-                        if (label_count > best_label_count) {
-                            best_label_count = label_count;
-                        }
+                    if (!have_services) {
+                        /* Give the first service up to ten more seconds for labels.
+                           Later metadata changes cannot renew either deadline. */
+                        const uint64_t now_ns = dab_time_monotonic_ns() - started_ns;
+                        time_limit_ns = (now_ns < time_limit_ns ? now_ns : time_limit_ns) +
+                                        label_seconds * 1000000000ull;
+                        sample_limit = samples_read + label_seconds * stream_config.sample_rate;
+                        have_services = 1;
                     }
 
                     {
@@ -1197,22 +1215,17 @@ static int scan_frequency(scan_runtime_t *runtime,
                             goto cleanup;
                         }
                     }
-                    have_services = 1;
-                    if (label_count >= service_count ||
-                        current_sample_end >= metadata_updated_sample + label_wait_sample_limit) {
+                    if (label_count >= service_count) {
                         break;
                     }
                 }
             }
         }
-        if (have_services && current_sample_end >= metadata_updated_sample + label_wait_sample_limit) {
-            break;
-        }
-        if (!have_services && current_sample_end >= scan_deadline_sample) {
-            break;
-        }
     }
 
+    if (samples_read == 0u) {
+        fprintf(stderr, "no IQ samples received for %s\n", channel->channel);
+    }
     if (have_services) {
         if (write_scan_results(results_fp, channel, &runtime->fic.repo.current, scan_context) != 0) {
             fprintf(stderr, "failed to write scan results for %s\n", channel->channel);
