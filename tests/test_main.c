@@ -62,6 +62,7 @@ void test_rf_calibration_rejects_agc_and_gain_mismatch(void);
 void test_rf_calibration_replaces_duplicate_operating_point(void);
 void test_os_shared_lib_rejects_missing_library(void);
 void test_sdrplay_api_reports_unusable_when_not_loaded(void);
+void test_sdrplay_rspduo_selects_and_streams_requested_tuner(void);
 void test_sdrplay_device_specific_config_propagates_to_samples(void);
 void test_sdrplay_rejects_invalid_device_specific_config(void);
 void test_rtlsdr_api_reports_unusable_when_not_loaded(void);
@@ -164,6 +165,7 @@ int main(void) {
     test_rf_calibration_replaces_duplicate_operating_point();
     test_os_shared_lib_rejects_missing_library();
     test_sdrplay_api_reports_unusable_when_not_loaded();
+    test_sdrplay_rspduo_selects_and_streams_requested_tuner();
     test_sdrplay_device_specific_config_propagates_to_samples();
     test_sdrplay_rejects_invalid_device_specific_config();
     test_rtlsdr_api_reports_unusable_when_not_loaded();

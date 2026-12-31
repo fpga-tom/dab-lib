@@ -242,6 +242,29 @@ static const dab_sdr_stream_vtbl_t DAB_SDRPLAY_STREAM_VTBL = {
     dab_sdrplay_stream_destroy
 };
 
+dab_sdrplay_ports_t dab_sdrplay_probe_ports(void) {
+    dab_sdrplay_api_t api;
+    dab_sdrplay_api_device_t devices[8] = {0};
+    unsigned int count = 0u;
+    dab_sdrplay_ports_t ports = DAB_SDRPLAY_PORTS_UNKNOWN;
+
+    if (dab_sdrplay_api_try_load(&api) == 0 &&
+        dab_sdrplay_api_is_usable(&api) && api.open_api() == 0) {
+        if (api.get_devices(devices, &count, 8u) == 0 && count != 0u) {
+            switch (devices[0].hwVer) {
+                case DAB_SDRPLAY_HW_RSPDUO: ports = DAB_SDRPLAY_PORTS_DUO; break;
+                case DAB_SDRPLAY_HW_RSP2:
+                case DAB_SDRPLAY_HW_RSPDX:
+                case DAB_SDRPLAY_HW_RSPDX_R2: ports = DAB_SDRPLAY_PORTS_AB; break;
+                default: ports = DAB_SDRPLAY_PORTS_SINGLE; break;
+            }
+        }
+        (void)api.close_api();
+    }
+    dab_sdrplay_api_unload(&api);
+    return ports;
+}
+
 void dab_sdrplay_default_config(dab_sdrplay_config_t *config) {
     if (config == NULL) {
         return;
