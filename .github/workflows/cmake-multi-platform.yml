@@ -31,6 +31,15 @@ jobs:
       run: |
         echo "build-output-dir=${{ github.workspace }}/build" >> "$GITHUB_OUTPUT"
 
+    - name: Install Windows audio dependencies
+      shell: pwsh
+      run: |
+        vcpkg install portaudio:x64-windows faad2:x64-windows pkgconf:x64-windows
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
+        "PKG_CONFIG_PATH=$prefix/lib/pkgconfig" >> $env:GITHUB_ENV
+        "PKG_CONFIG=$prefix/tools/pkgconf/pkgconf.exe" >> $env:GITHUB_ENV
+
     - name: Configure CMake
       # Configure CMake in a 'build' subdirectory. `CMAKE_BUILD_TYPE` is only required if you are using a single-configuration generator such as make.
       # See https://cmake.org/cmake/help/latest/variable/CMAKE_BUILD_TYPE.html?highlight=cmake_build_type
@@ -39,6 +48,7 @@ jobs:
         -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }}
         -DCMAKE_C_COMPILER=${{ matrix.c_compiler }}
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+        -DDAB_USE_BUNDLED_WINDOWS_DEPS=OFF
         -S ${{ github.workspace }}
 
     - name: Build
@@ -50,3 +60,24 @@ jobs:
       # Execute tests defined by the CMake configuration. Note that --build-config is needed because the default Windows generator is a multi-config generator (Visual Studio generator).
       # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
       run: ctest --build-config ${{ matrix.build_type }}
+
+    - name: Stage Windows x64 application and scanner
+      shell: pwsh
+      run: |
+        $config = '${{ matrix.build_type }}'
+        cmake --install build --config $config --prefix dist/windows --component gui
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        Remove-Item dist/windows/obj -Recurse -Force -ErrorAction SilentlyContinue
+        Get-ChildItem dist/windows -Filter *.pdb -Recurse | Remove-Item
+        Copy-Item "build/$config/dab_sdrplay_scan.exe" dist/windows
+        foreach ($file in 'dab_gui.exe', 'dab_sdrplay_scan.exe', 'portaudio.dll', 'faad-2.dll', 'LICENSE') {
+          if (!(Test-Path "dist/windows/$file" -PathType Leaf)) { throw "Missing $file" }
+          Get-FileHash "dist/windows/$file" | Format-List
+        }
+
+    - name: Upload Windows x64 application
+      uses: actions/upload-artifact@v7
+      with:
+        name: dab-sdr-windows-x64-${{ matrix.build_type }}
+        path: dist/windows/
+        if-no-files-found: error
