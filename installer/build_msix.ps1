@@ -1,16 +1,16 @@
 param(
-    [string]$BuildDir = "out\build\winui-v015",
+    [string]$BuildDir = "out\build\winui-v016",
     [string]$Config = "Release",
     [string]$StageDir = "",
     [string]$OutputDir = "",
-    [string]$AppVersion = "0.1.5"
+    [string]$AppVersion = "0.1.6"
 )
 
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($StageDir)) {
-    $StageDir = Join-Path $repoRoot "dist\install\msix-v0.1.5"
+    $StageDir = Join-Path $repoRoot "dist\install\msix-v0.1.6"
 }
 if ([string]::IsNullOrWhiteSpace($OutputDir)) {
     $OutputDir = Join-Path $repoRoot "dist\installer"
