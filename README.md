@@ -34,14 +34,20 @@ To stage the GUI application and build an installer:
 
 ```powershell
 cmake --build build-win --config Release --target dab_gui
-cmake --install build-win --config Release --prefix dist/install/Release
 powershell -ExecutionPolicy Bypass -File .\installer\build_installer.ps1 -Config Release
 ```
 
 This packages:
 - `dab_gui.exe`
 - the required PortAudio and AAC decoder runtime DLLs
+- the official Microsoft Visual C++ x64 Redistributable, installed offline if needed
 - `INSTALL.md`
+
+Packaging checks Microsoft's signature on the runtime. To use an already
+downloaded, compatible official package instead, pass
+`-VcRedistPath C:\path\to\vc_redist.x64.exe` to `build_installer.ps1`.
+The Inno installer leaves the shared runtime installed when the app is removed.
+This prerequisite is bundled only in the Inno Setup EXE, not the MSI or MSIX.
 
 The Inno Setup script is:
 - `installer/dab_gui.iss`
@@ -86,6 +92,13 @@ To show the multiplex-provided ensemble time in the GUI header, launch it with:
 
 The installer includes the project license and notices for bundled third-party
 libraries.
+
+In WinUI, open **SDR settings**, choose **SDRplay**, and set **SDRplay antenna**.
+For the RSPduo, choose **Tuner 1 (SMA)** or **Tuner 2 (SMA)**; **Automatic**
+uses Tuner 1. The High-Z input is not a DAB input. RSP2 and RSPdx offer
+their full-band A/B inputs; models with a single input use Automatic.
+The saved choice applies to both the next scan and the next playback start.
+If no model is detected, the dialog uses generic A/B labels.
 
 ## License
 

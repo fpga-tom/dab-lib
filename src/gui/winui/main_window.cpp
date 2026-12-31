@@ -854,9 +854,14 @@ void MainWindow::LoadSdrSettings() {
     DWORD backend = 0;
     DWORD agc = 1;
     DWORD gain = 40;
+    DWORD antenna = DAB_SDRPLAY_ANTENNA_AUTO;
     (void)ReadRegistryDword(L"sdr_backend", backend);
     (void)ReadRegistryDword(L"sdr_agc", agc);
     (void)ReadRegistryDword(L"sdr_gain_db", gain);
+    (void)ReadRegistryDword(L"sdrplay_antenna", antenna);
+    sdrSettings_.sdrplay_antenna = antenna == DAB_SDRPLAY_ANTENNA_A ? DAB_SDRPLAY_ANTENNA_A
+                                  : antenna == DAB_SDRPLAY_ANTENNA_B ? DAB_SDRPLAY_ANTENNA_B
+                                                                    : DAB_SDRPLAY_ANTENNA_AUTO;
     sdrSettings_.backend = backend == static_cast<DWORD>(DAB_GUI_SDR_BACKEND_RTLSDR)
                                ? DAB_GUI_SDR_BACKEND_RTLSDR
                                : DAB_GUI_SDR_BACKEND_SDRPLAY;
@@ -870,7 +875,8 @@ void MainWindow::LoadSdrSettings() {
 bool MainWindow::SaveSdrSettings() {
     return WriteRegistryDword(L"sdr_backend", static_cast<DWORD>(sdrSettings_.backend)) &&
            WriteRegistryDword(L"sdr_agc", static_cast<DWORD>(sdrSettings_.agc_enabled != 0)) &&
-           WriteRegistryDword(L"sdr_gain_db", static_cast<DWORD>(sdrSettings_.gain_db));
+           WriteRegistryDword(L"sdr_gain_db", static_cast<DWORD>(sdrSettings_.gain_db)) &&
+           WriteRegistryDword(L"sdrplay_antenna", static_cast<DWORD>(sdrSettings_.sdrplay_antenna));
 }
 
 void MainWindow::LoadSpectrumSettings() {
@@ -923,6 +929,26 @@ void MainWindow::OnSdrSettings() {
     backendChoice.SelectedIndex(sdrSettings_.backend == DAB_GUI_SDR_BACKEND_RTLSDR ? 1 : 0);
     content.Children().Append(backendChoice);
 
+    // Enumerate only when neither worker owns the vendor API.
+    if (!scanWorker_.joinable() && dab_gui_playback_is_running() == 0) {
+        sdrplayPorts_ = dab_sdrplay_probe_ports();
+    }
+    ComboBox antennaChoice;
+    antennaChoice.Header(box_value(L"SDRplay antenna"));
+    antennaChoice.Items().Append(box_value(L"Automatic (default input)"));
+    if (sdrplayPorts_ != DAB_SDRPLAY_PORTS_SINGLE) {
+        const wchar_t *first = sdrplayPorts_ == DAB_SDRPLAY_PORTS_DUO ? L"Tuner 1 (SMA)" :
+                               sdrplayPorts_ == DAB_SDRPLAY_PORTS_AB ? L"Antenna A" : L"Antenna A / Tuner 1";
+        const wchar_t *second = sdrplayPorts_ == DAB_SDRPLAY_PORTS_DUO ? L"Tuner 2 (SMA)" :
+                                sdrplayPorts_ == DAB_SDRPLAY_PORTS_AB ? L"Antenna B" : L"Antenna B / Tuner 2";
+        antennaChoice.Items().Append(box_value(winrt::hstring{first}));
+        antennaChoice.Items().Append(box_value(winrt::hstring{second}));
+    }
+    antennaChoice.SelectedIndex(sdrplayPorts_ == DAB_SDRPLAY_PORTS_SINGLE ? 0
+                                 : static_cast<int>(sdrSettings_.sdrplay_antenna));
+    antennaChoice.IsEnabled(sdrplayPorts_ != DAB_SDRPLAY_PORTS_SINGLE);
+    content.Children().Append(antennaChoice);
+
     CheckBox agc;
     agc.Content(box_value(L"Automatic gain control"));
     agc.IsChecked(box_value(sdrSettings_.agc_enabled != 0).as<Windows::Foundation::IReference<bool>>());
@@ -944,7 +970,8 @@ void MainWindow::OnSdrSettings() {
     content.Children().Append(gainRow);
     dialog.Content(content);
 
-    auto updateGain = [backendChoice, agc, gainLabel, gain]() mutable {
+    auto updateGain = [backendChoice, antennaChoice, agc, gainLabel, gain]() mutable {
+        antennaChoice.Visibility(backendChoice.SelectedIndex() == 1 ? Visibility::Collapsed : Visibility::Visible);
         const double maximum = backendChoice.SelectedIndex() == 1 ? 49.0 : 59.0;
         gain.Maximum(maximum);
         if (gain.Value() > maximum) {
@@ -960,20 +987,27 @@ void MainWindow::OnSdrSettings() {
         updateGain();
     });
     updateGain();
-    dialog.PrimaryButtonClick([this, backendChoice, agc, gain](IInspectable const &,
+    dialog.PrimaryButtonClick([this, backendChoice, antennaChoice, agc, gain](IInspectable const &,
                                                                ContentDialogButtonClickEventArgs const &) {
         sdrSettings_.backend = backendChoice.SelectedIndex() == 1
                                    ? DAB_GUI_SDR_BACKEND_RTLSDR
                                    : DAB_GUI_SDR_BACKEND_SDRPLAY;
+        if (sdrSettings_.backend == DAB_GUI_SDR_BACKEND_SDRPLAY) {
+            sdrSettings_.sdrplay_antenna = antennaChoice.SelectedIndex() == 1 ? DAB_SDRPLAY_ANTENNA_A
+                                          : antennaChoice.SelectedIndex() == 2 ? DAB_SDRPLAY_ANTENNA_B
+                                                                               : DAB_SDRPLAY_ANTENNA_AUTO;
+        }
         sdrSettings_.agc_enabled = agc.IsChecked().Value() ? 1 : 0;
         sdrSettings_.gain_db = std::clamp(static_cast<int>(std::lround(gain.Value())), 0,
                                           sdrSettings_.backend == DAB_GUI_SDR_BACKEND_RTLSDR ? 49 : 59);
         const bool wasPlaying = dab_gui_playback_is_running() != 0;
         ApplySdrSettings();
+        if (wasPlaying) {
+            StopPlayback();
+        }
         if (!SaveSdrSettings()) {
             controlStatusLabel_.Text(L"SDR settings were applied but could not be saved.");
         } else if (wasPlaying) {
-            StopPlayback();
             controlStatusLabel_.Text(L"SDR settings saved. Restart playback to use them.");
         } else {
             controlStatusLabel_.Text(ToHString("SDR settings: " + SdrSettingsSummary()));

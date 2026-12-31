@@ -1138,7 +1138,11 @@ int dab_receive_service(const dab_receive_config_t *receive_config,
         ? receive_config->decoder_watchdog_timeout_ms
         : 1500u;
 #else
+#if defined(DAB_GUI_PLAYBACK_EMBEDDED)
+int dab_receiver_session_run_embedded(int argc, char **argv, dab_sdrplay_antenna_t antenna) {
+#else
 int dab_receiver_session_run(int argc, char **argv) {
+#endif
     const char *driver = getenv("DAB_SDR_BACKEND");
     const uint32_t stream_watchdog_timeout_ms =
         env_u32("DAB_STREAM_WATCHDOG_TIMEOUT_MS", 1500u);
@@ -1301,7 +1305,11 @@ int dab_receiver_session_run(int argc, char **argv) {
     dab_sdrplay_default_config(&sdrplay_config);
     sdrplay_config.gain_mode = env_gain_mode("DAB_SYNC_PROBE_GAIN_MODE", DAB_SDRPLAY_GAIN_MODE_MANUAL);
     sdrplay_config.if_mode = DAB_SDRPLAY_IF_MODE_ZERO_IF;
+#if defined(DAB_GUI_PLAYBACK_EMBEDDED)
+    sdrplay_config.antenna = antenna;
+#else
     sdrplay_config.antenna = DAB_SDRPLAY_ANTENNA_A;
+#endif
     sdrplay_config.lna_state = (unsigned char)env_u32("DAB_SYNC_PROBE_LNA_STATE", 0u);
     sdrplay_config.if_gain_db = env_i32("DAB_SYNC_PROBE_IF_GAIN_DB", 0);
     sdrplay_config.bias_tee_enabled = env_i32("DAB_SYNC_PROBE_BIAS_TEE", 0);

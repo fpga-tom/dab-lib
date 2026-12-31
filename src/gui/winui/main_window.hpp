@@ -114,6 +114,7 @@ private:
     uint64_t pendingLogoGeneration_ = 0;
     std::chrono::steady_clock::time_point playbackStartedAt_{};
     dab_gui_sdr_settings_t sdrSettings_{};
+    dab_sdrplay_ports_t sdrplayPorts_ = DAB_SDRPLAY_PORTS_UNKNOWN;
     SpectrumDisplayMode spectrumDisplayMode_ = SpectrumDisplayMode::RtaBars;
 };
 
