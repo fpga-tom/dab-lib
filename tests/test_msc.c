@@ -842,6 +842,65 @@ void test_msc_ingest_component_payload_builds_dabplus_superframe(void) {
     TEST_ASSERT(debug.history[0].au_count == 3u);
 }
 
+void test_msc_low_bitrate_dabplus_firecode_spans_three_columns(void) {
+    enum { ROWS = 5, CIF_BYTES = ROWS * DAB_MSC_DABPLUS_RESYNC_COLUMNS };
+    dab_msc_state_t state;
+    dab_msc_layout_t layout = {0};
+    dab_msc_dabplus_superframe_t superframe;
+    uint8_t data[ROWS * DAB_MSC_DABPLUS_COLUMNS_PER_RS_PAYLOAD] = {0};
+    uint8_t cifs[DAB_MSC_DABPLUS_COLUMNS_PER_SUPERFRAME][DAB_MSC_MAX_LOGICAL_FRAME_BYTES_PER_CIF] = {{0}};
+    uint16_t firecode;
+
+    data[2] = 0x60u; /* 48 kHz, SBR, three AUs starting at 6, 100, 200. */
+    data[3] = 0x06u;
+    data[4] = 0x40u;
+    data[5] = 0xC8u;
+    data[10] = 0xA7u; /* Covered by firecode, but outside the first two RS columns. */
+    firecode = test_msc_dabplus_firecode(data + 2u);
+    data[0] = (uint8_t)(firecode >> 8u);
+    data[1] = (uint8_t)firecode;
+    test_msc_build_dabplus_cifs(CIF_BYTES, data, cifs);
+
+    TEST_ASSERT(dab_msc_init(&state) == 0);
+    layout.subchannels[1].valid = 1u;
+    layout.subchannels[1].subchid = 1u;
+    layout.subchannels[1].size_cu = 60u;
+    layout.subchannels[1].bitrate_kbps = 40u;
+    layout.subchannels[1].profile = DAB_MSC_PROFILE_EEP_A;
+    layout.subchannels[1].protection_level = 1u;
+    layout.subchannel_count = 1u;
+    TEST_ASSERT(dab_msc_sync_runtimes(state.runtimes, &layout) == 0);
+
+    state.decoded_component_count = 1u;
+    state.decoded_components[0].used = 1u;
+    state.decoded_components[0].sid = 0x5555u;
+    state.decoded_components[0].subchid = 1u;
+    state.decoded_components[0].primary = 1u;
+
+    for (uint32_t cif = 0u; cif < DAB_MSC_DABPLUS_COLUMNS_PER_SUPERFRAME / DAB_MSC_DABPLUS_RESYNC_COLUMNS; ++cif) {
+        dab_msc_component_payload_t payload = {0};
+        payload.valid = 1u;
+        payload.sid = 0x5555u;
+        payload.subchid = 1u;
+        payload.primary = 1u;
+        payload.kind = DAB_MSC_COMPONENT_STREAM_AUDIO;
+        payload.cif_valid[0] = 1u;
+        payload.byte_count[0] = CIF_BYTES;
+        payload.data[0] = cifs[cif];
+        TEST_ASSERT(dab_msc_ingest_component_payload(&state, &state.decoded_components[0], &payload) == 0);
+    }
+
+    TEST_ASSERT(dab_msc_get_primary_dabplus_superframe(&state, 0x5555u, &superframe) == 0);
+    TEST_ASSERT(superframe.valid == 1u && superframe.firecode_valid == 1u);
+    TEST_ASSERT(superframe.rs_uncorrectable == 0u);
+    TEST_ASSERT(superframe.superframe_bytes == sizeof(data));
+    TEST_ASSERT(superframe.au_count == 3u);
+    TEST_ASSERT(superframe.au_start[0] == 6u && superframe.au_start[1] == 100u &&
+                superframe.au_start[2] == 200u);
+    TEST_ASSERT(memcmp(superframe.superframe_data, data, sizeof(data)) == 0);
+    dab_msc_reset(&state);
+}
+
 void test_msc_build_layout_and_payload_preserve_packet_metadata(void) {
     dab_fic_database_t db = {0};
     dab_msc_state_t state;
